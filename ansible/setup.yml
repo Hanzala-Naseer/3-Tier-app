@@ -67,10 +67,20 @@
     - name: Generate random service passwords (only once)
       ansible.builtin.shell: |
         umask 077
-        echo "$(openssl rand -base64 18 | tr -d '/+=')Aa1!" > {{ secrets_dir }}/{{ item }}
+        printf '%s' "$(openssl rand -base64 18 | tr -d '/+=')Aa1!" > {{ secrets_dir }}/{{ item }}
       args:
         creates: "{{ secrets_dir }}/{{ item }}"
       loop: [jenkins-admin-password, sonar-admin-password, sonar-db-password, grafana-admin-password]
+
+    - name: Strip trailing newlines from secret files (JCasC readFile would include them)
+      ansible.builtin.shell: |
+        for f in {{ secrets_dir }}/*; do
+          if [ -s "$f" ] && [ "$(tail -c1 "$f" | od -An -tx1 | tr -d ' ')" = "0a" ]; then
+            truncate -s -1 "$f"; echo "stripped $(basename "$f")"
+          fi
+        done
+      register: _strip
+      changed_when: "'stripped' in _strip.stdout"
 
     # ---------------------------------------------------------------- docker
     - name: Enable Docker
@@ -507,7 +517,7 @@
         state: restarted
         enabled: true
         daemon_reload: true
-      when: _override.changed or _plugins.changed or _casc.changed
+      when: _override.changed or _plugins.changed or _casc.changed or _strip.changed
 
     - name: Wait for Jenkins
       ansible.builtin.uri:
