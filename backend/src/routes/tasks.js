@@ -44,7 +44,7 @@ router.post('/', async (req, res) => {
 
 router.put('/:id', validateId, async (req, res) => {
   const data = validateTaskPayload(req.body, true);
-  const task = await Task.findByIdAndUpdate(req.params.id, { $set: data }, { new: true, runValidators: true }).lean();
+  const task = await Task.findByIdAndUpdate(req.params.id, { $set: data }, { returnDocument: 'after', runValidators: true }).lean();
   if (!task) throw new HttpError(404, 'Task not found');
   taskOperationsTotal.inc({ operation: 'update' });
   res.json(task);

@@ -21,6 +21,12 @@ describe('Health and metrics endpoints', () => {
     assert.equal(res.body.database, 'disconnected');
   });
 
+  test('GET /api/tasks returns 503 (not 500) when database is unavailable', async () => {
+    const res = await request(app).get('/api/tasks');
+    assert.equal(res.status, 503);
+    assert.match(res.body.error, /Database temporarily unavailable/);
+  });
+
   test('GET /metrics exposes Prometheus metrics', async () => {
     await request(app).get('/healthz');
     const res = await request(app).get('/metrics');

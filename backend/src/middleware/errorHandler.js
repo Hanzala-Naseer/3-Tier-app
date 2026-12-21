@@ -1,6 +1,7 @@
 'use strict';
 
 const logger = require('../logger');
+const { isDBConnected } = require('../db');
 
 class HttpError extends Error {
   constructor(status, message, details) {
@@ -28,6 +29,12 @@ function errorHandler(err, req, res, _next) {
     status = 400;
     message = 'Validation failed';
     details = Object.values(err.errors).map((e) => e.message);
+  }
+
+  // While MongoDB is unreachable, report a retryable 503 instead of a generic 500.
+  if (status >= 500 && !isDBConnected()) {
+    logger.warn('Request failed while database unavailable', { path: req.path, method: req.method, error: err.message });
+    return res.status(503).json({ error: 'Database temporarily unavailable, please retry' });
   }
 
   if (status >= 500) {
