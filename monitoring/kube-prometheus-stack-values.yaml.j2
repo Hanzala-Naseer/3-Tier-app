@@ -1,0 +1,47 @@
+# kube-prometheus-stack values tuned for a single 8 GB node
+alertmanager:
+  enabled: false
+defaultRules:
+  create: true
+prometheus:
+  service:
+    type: NodePort
+    nodePort: {{ prometheus_nodeport }}
+  prometheusSpec:
+    retention: 3d
+    retentionSize: 2GB
+    scrapeInterval: 15s
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    resources:
+      requests: { cpu: 100m, memory: 400Mi }
+      limits: { memory: 900Mi }
+grafana:
+  adminPassword: "{{ grafana_admin_password }}"
+  service:
+    type: NodePort
+    nodePort: {{ grafana_nodeport }}
+  grafana.ini:
+    auth.anonymous:
+      enabled: true
+      org_role: Viewer
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 384Mi }
+  sidecar:
+    dashboards:
+      enabled: true
+      searchNamespace: ALL
+kube-state-metrics:
+  resources:
+    limits: { memory: 128Mi }
+prometheus-node-exporter:
+  resources:
+    limits: { memory: 64Mi }
+prometheusOperator:
+  resources:
+    limits: { memory: 256Mi }
+kubeEtcd: { enabled: false }
+kubeControllerManager: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeProxy: { enabled: false }
