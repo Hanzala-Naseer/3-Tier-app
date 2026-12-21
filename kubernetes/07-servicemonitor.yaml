@@ -1,0 +1,14 @@
+# Tells the Prometheus Operator (kube-prometheus-stack) to scrape the backend /metrics endpoint.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: backend
+  namespace: task-manager
+  labels: { app: backend }
+spec:
+  selector:
+    matchLabels: { app: backend }
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
