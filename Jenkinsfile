@@ -83,7 +83,7 @@ pipeline {
                         -e SONAR_HOST_URL="$SONAR_HOST_URL" -e SONAR_TOKEN="$SONAR_AUTH_TOKEN" \
                         -e SONAR_USER_HOME="$WORKSPACE/.sonar" \
                         -v "$WORKSPACE:$WORKSPACE" -w "$WORKSPACE" sonarsource/sonar-scanner-cli:latest \
-                        -Dsonar.projectBaseDir="$WORKSPACE" -Dsonar.projectVersion="$IMAGE_TAG"
+                        -Dsonar.projectBaseDir="$WORKSPACE" -Dsonar.working.directory="$WORKSPACE/.scannerwork" -Dsonar.projectVersion="$IMAGE_TAG"
                     '''
                 }
             }

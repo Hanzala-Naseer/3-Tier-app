@@ -27,10 +27,10 @@ Host devsecops-tunnel
   StrictHostKeyChecking accept-new
   ServerAliveInterval 30
   ExitOnForwardFailure yes
-  LocalForward 8080 127.0.0.1:8080
-  LocalForward 9000 127.0.0.1:9000
-  LocalForward 3000 127.0.0.1:30300
-  LocalForward 9090 127.0.0.1:30090
+  LocalForward 18080 127.0.0.1:8080
+  LocalForward 19000 127.0.0.1:9000
+  LocalForward 13000 127.0.0.1:30300
+  LocalForward 19090 127.0.0.1:30090
 # END devsecops
 CFG
 echo "inventory.ini and ~/.ssh/config (Host devsecops, devsecops-tunnel) generated for ${IP}"

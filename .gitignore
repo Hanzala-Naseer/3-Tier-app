@@ -43,3 +43,8 @@ selenium-tests/screenshots/
 Thumbs.db
 .vscode/
 .idea/
+
+# SonarQube scanner
+.scannerwork/
+.sonar/
+rendered/
