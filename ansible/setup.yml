@@ -1,0 +1,544 @@
+---
+# Configures the single EC2 DevSecOps server:
+# base OS tuning, Docker, Java + Jenkins (JCasC), K3s, Helm, Trivy, Google Chrome + Selenium,
+# SonarQube (+PostgreSQL) and the Prometheus/Grafana monitoring stack.
+- name: Configure DevSecOps EC2 server
+  hosts: devsecops
+  become: true
+  vars:
+    kubeconfig: /etc/rancher/k3s/k3s.yaml
+
+  tasks:
+    # ---------------------------------------------------------------- base system
+    - name: Wait for cloud-init to finish
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+
+    - name: Set hostname
+      ansible.builtin.hostname:
+        name: devsecops-server
+
+    - name: Install base packages
+      ansible.builtin.apt:
+        name: [git, curl, wget, unzip, jq, ca-certificates, gnupg, python3-pip, python3-venv,
+               openjdk-21-jre-headless, fontconfig, docker.io, docker-compose-v2, htop, tmux, net-tools]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create swap file
+      ansible.builtin.command: "fallocate -l {{ swap_size_mb }}M /swapfile"
+      args:
+        creates: /swapfile
+      register: swapfile
+
+    - name: Format and enable swap
+      ansible.builtin.shell: chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+      when: swapfile.changed
+
+    - name: Persist swap in fstab
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        line: "/swapfile none swap sw 0 0"
+
+    - name: Kernel settings for SonarQube (Elasticsearch) and low swappiness
+      ansible.posix.sysctl:
+        name: "{{ item.name }}"
+        value: "{{ item.value }}"
+        sysctl_file: /etc/sysctl.d/99-devsecops.conf
+        reload: true
+      loop:
+        - { name: vm.max_map_count, value: "524288" }
+        - { name: fs.file-max, value: "131072" }
+        - { name: vm.swappiness, value: "10" }
+
+    - name: Secrets directory (root:root 0750)
+      ansible.builtin.file:
+        path: "{{ secrets_dir }}"
+        state: directory
+        mode: "0750"
+
+    - name: Generate random service passwords (only once)
+      ansible.builtin.shell: |
+        umask 077
+        echo "$(openssl rand -base64 18 | tr -d '/+=')Aa1!" > {{ secrets_dir }}/{{ item }}
+      args:
+        creates: "{{ secrets_dir }}/{{ item }}"
+      loop: [jenkins-admin-password, sonar-admin-password, sonar-db-password, grafana-admin-password]
+
+    # ---------------------------------------------------------------- docker
+    - name: Enable Docker
+      ansible.builtin.systemd:
+        name: docker
+        enabled: true
+        state: started
+
+    - name: Add ubuntu user to docker group
+      ansible.builtin.user:
+        name: ubuntu
+        groups: docker
+        append: true
+
+    # ---------------------------------------------------------------- trivy
+    - name: Trivy apt key
+      ansible.builtin.shell: curl -fsSL https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor -o /usr/share/keyrings/trivy.gpg
+      args:
+        creates: /usr/share/keyrings/trivy.gpg
+
+    - name: Trivy apt repository
+      ansible.builtin.deb822_repository:
+        name: trivy
+        types: deb
+        uris: https://aquasecurity.github.io/trivy-repo/deb
+        suites: generic
+        components: main
+        signed_by: /usr/share/keyrings/trivy.gpg
+
+    - name: Install Trivy
+      ansible.builtin.apt:
+        name: trivy
+        state: present
+        update_cache: true
+
+    # ---------------------------------------------------------------- chrome + selenium
+    - name: Download Google Chrome stable package
+      ansible.builtin.get_url:
+        url: https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+        dest: /tmp/google-chrome-stable_current_amd64.deb
+        mode: "0644"
+      when: not ansible_check_mode
+
+    - name: Install Google Chrome (for headless Selenium)
+      ansible.builtin.apt:
+        deb: /tmp/google-chrome-stable_current_amd64.deb
+        state: present
+
+    - name: Selenium Python virtualenv
+      ansible.builtin.pip:
+        name: [selenium, pytest, pytest-html]
+        virtualenv: /opt/selenium-venv
+        virtualenv_command: python3 -m venv
+
+    # ---------------------------------------------------------------- k3s + helm
+    - name: Install K3s (lightweight Kubernetes)
+      ansible.builtin.shell: |
+        curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL={{ k3s_channel }} sh -s - --write-kubeconfig-mode 600
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: Wait for K3s node to be Ready
+      ansible.builtin.command: k3s kubectl wait --for=condition=Ready node --all --timeout=180s
+      changed_when: false
+
+    - name: Ensure ubuntu .kube directory
+      ansible.builtin.file:
+        path: /home/ubuntu/.kube
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: "0700"
+
+    - name: Kubeconfig for ubuntu user
+      ansible.builtin.copy:
+        src: "{{ kubeconfig }}"
+        dest: /home/ubuntu/.kube/config
+        remote_src: true
+        owner: ubuntu
+        group: ubuntu
+        mode: "0600"
+
+    - name: Install Helm
+      ansible.builtin.shell: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+      args:
+        creates: /usr/local/bin/helm
+
+    # ---------------------------------------------------------------- sonarqube
+    - name: SonarQube directory
+      ansible.builtin.file:
+        path: /opt/sonarqube
+        state: directory
+        mode: "0750"
+
+    - name: Read SonarQube DB password
+      ansible.builtin.slurp:
+        src: "{{ secrets_dir }}/sonar-db-password"
+      register: _sonar_db_pw
+
+    - name: SonarQube docker-compose file
+      ansible.builtin.template:
+        src: sonarqube-compose.yml.j2
+        dest: /opt/sonarqube/docker-compose.yml
+        mode: "0600"
+      vars:
+        sonar_db_password: "{{ _sonar_db_pw.content | b64decode | trim }}"
+      no_log: true
+
+    - name: PostgreSQL secret readable by container
+      ansible.builtin.file:
+        path: "{{ secrets_dir }}/sonar-db-password"
+        mode: "0644"
+
+    - name: Start SonarQube + PostgreSQL
+      ansible.builtin.command: docker compose up -d
+      args:
+        chdir: /opt/sonarqube
+      register: _compose
+      changed_when: "'Started' in _compose.stderr or 'Created' in _compose.stderr"
+
+    - name: Wait for SonarQube to be UP
+      ansible.builtin.uri:
+        url: http://localhost:9000/api/system/status
+        return_content: true
+      register: _sq
+      until: _sq.json is defined and _sq.json.status == "UP"
+      retries: 60
+      delay: 10
+
+    - name: Read SonarQube admin password
+      ansible.builtin.slurp:
+        src: "{{ secrets_dir }}/sonar-admin-password"
+      register: _sonar_admin_pw
+      no_log: true
+
+    - name: Change default SonarQube admin password (first run only)
+      ansible.builtin.uri:
+        url: http://localhost:9000/api/users/change_password
+        method: POST
+        user: admin
+        password: admin
+        force_basic_auth: true
+        body_format: form-urlencoded
+        body:
+          login: admin
+          previousPassword: admin
+          password: "{{ _sonar_admin_pw.content | b64decode | trim }}"
+        status_code: [204, 401]
+      register: _chpw
+      changed_when: _chpw.status == 204
+      no_log: true
+
+    - name: Allow anonymous read-only browsing (UI reachable only through SSH tunnel)
+      ansible.builtin.uri:
+        url: http://localhost:9000/api/settings/set
+        method: POST
+        user: admin
+        password: "{{ _sonar_admin_pw.content | b64decode | trim }}"
+        force_basic_auth: true
+        body_format: form-urlencoded
+        body: { key: sonar.forceAuthentication, value: "false" }
+        status_code: [204]
+      changed_when: false
+      no_log: true
+
+    - name: Check for existing Jenkins analysis token
+      ansible.builtin.stat:
+        path: "{{ secrets_dir }}/sonar-token"
+      register: _tok
+
+    - name: Generate SonarQube analysis token for Jenkins
+      ansible.builtin.uri:
+        url: http://localhost:9000/api/user_tokens/generate
+        method: POST
+        user: admin
+        password: "{{ _sonar_admin_pw.content | b64decode | trim }}"
+        force_basic_auth: true
+        body_format: form-urlencoded
+        body: { name: "jenkins-{{ ansible_date_time.epoch }}", type: GLOBAL_ANALYSIS_TOKEN }
+        return_content: true
+      register: _newtok
+      when: not _tok.stat.exists
+      no_log: true
+
+    - name: Store SonarQube token
+      ansible.builtin.copy:
+        content: "{{ _newtok.json.token }}"
+        dest: "{{ secrets_dir }}/sonar-token"
+        mode: "0640"
+        group: root
+      when: not _tok.stat.exists
+      no_log: true
+
+    - name: List SonarQube webhooks
+      ansible.builtin.uri:
+        url: http://localhost:9000/api/webhooks/list
+        user: admin
+        password: "{{ _sonar_admin_pw.content | b64decode | trim }}"
+        force_basic_auth: true
+        return_content: true
+      register: _hooks
+      no_log: true
+
+    - name: Create SonarQube -> Jenkins quality-gate webhook
+      ansible.builtin.uri:
+        url: http://localhost:9000/api/webhooks/create
+        method: POST
+        user: admin
+        password: "{{ _sonar_admin_pw.content | b64decode | trim }}"
+        force_basic_auth: true
+        body_format: form-urlencoded
+        body: { name: jenkins, url: "http://host.docker.internal:8080/sonarqube-webhook/" }
+      when: _hooks.json.webhooks | selectattr('name', 'equalto', 'jenkins') | list | length == 0
+      no_log: true
+
+    - name: List SonarQube quality gates
+      ansible.builtin.uri:
+        url: http://localhost:9000/api/qualitygates/list
+        user: admin
+        password: "{{ _sonar_admin_pw.content | b64decode | trim }}"
+        force_basic_auth: true
+        return_content: true
+      register: _gates
+      no_log: true
+
+    - name: Create custom quality gate "DevSecOps Gate"
+      ansible.builtin.uri:
+        url: http://localhost:9000/api/qualitygates/create
+        method: POST
+        user: admin
+        password: "{{ _sonar_admin_pw.content | b64decode | trim }}"
+        force_basic_auth: true
+        body_format: form-urlencoded
+        body: { name: "DevSecOps Gate" }
+        status_code: [200]
+      when: _gates.json.qualitygates | selectattr('name', 'equalto', 'DevSecOps Gate') | list | length == 0
+      register: _gate_created
+      no_log: true
+
+    - name: Add quality gate conditions (security A, reliability A, coverage >= 70%, duplication <= 5%, new vulnerabilities = 0)
+      ansible.builtin.uri:
+        url: http://localhost:9000/api/qualitygates/create_condition
+        method: POST
+        user: admin
+        password: "{{ _sonar_admin_pw.content | b64decode | trim }}"
+        force_basic_auth: true
+        body_format: form-urlencoded
+        body: { gateName: "DevSecOps Gate", metric: "{{ item.metric }}", op: "{{ item.op }}", error: "{{ item.error }}" }
+      loop:
+        - { metric: security_rating, op: GT, error: "1" }
+        - { metric: reliability_rating, op: GT, error: "1" }
+        - { metric: coverage, op: LT, error: "70" }
+        - { metric: duplicated_lines_density, op: GT, error: "5" }
+        - { metric: new_vulnerabilities, op: GT, error: "0" }
+      when: _gate_created is changed
+      no_log: true
+
+    - name: Make "DevSecOps Gate" the default quality gate
+      ansible.builtin.uri:
+        url: http://localhost:9000/api/qualitygates/set_as_default
+        method: POST
+        user: admin
+        password: "{{ _sonar_admin_pw.content | b64decode | trim }}"
+        force_basic_auth: true
+        body_format: form-urlencoded
+        body: { name: "DevSecOps Gate" }
+        status_code: [204]
+      changed_when: false
+      no_log: true
+
+    # ---------------------------------------------------------------- jenkins
+    - name: Jenkins apt key
+      ansible.builtin.get_url:
+        url: https://pkg.jenkins.io/debian-stable/jenkins.io-2026.key
+        dest: /usr/share/keyrings/jenkins-keyring.asc
+        mode: "0644"
+
+    - name: Jenkins apt repository (LTS)
+      ansible.builtin.deb822_repository:
+        name: jenkins
+        types: deb
+        uris: https://pkg.jenkins.io/debian-stable
+        suites: binary/
+        signed_by: /usr/share/keyrings/jenkins-keyring.asc
+
+    - name: Install Jenkins LTS
+      ansible.builtin.apt:
+        name: jenkins
+        state: present
+        update_cache: true
+
+    - name: Jenkins user in docker group
+      ansible.builtin.user:
+        name: jenkins
+        groups: docker
+        append: true
+
+    - name: Jenkins can read its secrets (group jenkins)
+      ansible.builtin.file:
+        path: "{{ item }}"
+        group: jenkins
+        mode: "0640"
+      loop:
+        - "{{ secrets_dir }}/jenkins-admin-password"
+        - "{{ secrets_dir }}/sonar-token"
+
+    - name: Secrets dir traversable by jenkins group
+      ansible.builtin.file:
+        path: "{{ secrets_dir }}"
+        group: jenkins
+        mode: "0750"
+
+    - name: Check whether a GHCR token has been provided by the user
+      ansible.builtin.stat:
+        path: "{{ secrets_dir }}/ghcr-token"
+      register: _ghcr
+
+    - name: GHCR token readable by jenkins
+      ansible.builtin.file:
+        path: "{{ secrets_dir }}/ghcr-token"
+        group: jenkins
+        mode: "0640"
+      when: _ghcr.stat.exists
+
+    - name: Jenkins kube directory
+      ansible.builtin.file:
+        path: /var/lib/jenkins/.kube
+        state: directory
+        owner: jenkins
+        group: jenkins
+        mode: "0700"
+
+    - name: Kubeconfig for Jenkins
+      ansible.builtin.copy:
+        src: "{{ kubeconfig }}"
+        dest: /var/lib/jenkins/.kube/config
+        remote_src: true
+        owner: jenkins
+        group: jenkins
+        mode: "0600"
+
+    - name: Jenkins CasC directory
+      ansible.builtin.file:
+        path: /var/lib/jenkins/casc
+        state: directory
+        owner: jenkins
+        group: jenkins
+        mode: "0750"
+
+    - name: Jenkins Configuration-as-Code file
+      ansible.builtin.template:
+        src: jenkins-casc.yaml.j2
+        dest: /var/lib/jenkins/casc/jenkins.yaml
+        owner: jenkins
+        group: jenkins
+        mode: "0640"
+      vars:
+        ghcr_token_present: "{{ _ghcr.stat.exists }}"
+      register: _casc
+
+    - name: Download Jenkins plugin installation manager
+      ansible.builtin.get_url:
+        url: "https://github.com/jenkinsci/plugin-installation-manager-tool/releases/download/{{ plugin_manager_version }}/jenkins-plugin-manager-{{ plugin_manager_version }}.jar"
+        dest: /opt/jenkins-plugin-manager.jar
+        mode: "0644"
+
+    - name: Install Jenkins plugins
+      ansible.builtin.command: >
+        java -jar /opt/jenkins-plugin-manager.jar --war /usr/share/java/jenkins.war
+        --plugin-download-directory /var/lib/jenkins/plugins
+        --plugins {{ jenkins_plugins | join(' ') }}
+      args:
+        creates: /var/lib/jenkins/plugins/configuration-as-code.jpi
+      register: _plugins
+
+    - name: Plugin ownership
+      ansible.builtin.file:
+        path: /var/lib/jenkins/plugins
+        owner: jenkins
+        group: jenkins
+        recurse: true
+      when: _plugins.changed
+
+    - name: Jenkins systemd override (heap limit, JCasC, no setup wizard)
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/jenkins.service.d/override.conf
+        mode: "0644"
+        content: |
+          [Service]
+          Environment="JAVA_OPTS=-Djava.awt.headless=true -Xmx{{ jenkins_heap }} -Djenkins.install.runSetupWizard=false"
+          Environment="CASC_JENKINS_CONFIG=/var/lib/jenkins/casc/jenkins.yaml"
+      register: _override
+
+    - name: Restart Jenkins when configuration changed
+      ansible.builtin.systemd:
+        name: jenkins
+        state: restarted
+        enabled: true
+        daemon_reload: true
+      when: _override.changed or _plugins.changed or _casc.changed
+
+    - name: Wait for Jenkins
+      ansible.builtin.uri:
+        url: http://localhost:8080/login
+        status_code: [200]
+      register: _jk
+      until: _jk.status == 200
+      retries: 40
+      delay: 6
+
+    # ---------------------------------------------------------------- monitoring
+    - name: Read Grafana admin password
+      ansible.builtin.slurp:
+        src: "{{ secrets_dir }}/grafana-admin-password"
+      register: _graf_pw
+      no_log: true
+
+    - name: Monitoring values file
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../monitoring/kube-prometheus-stack-values.yaml.j2"
+        dest: /opt/monitoring-values.yaml
+        mode: "0600"
+      vars:
+        grafana_admin_password: "{{ _graf_pw.content | b64decode | trim }}"
+      no_log: true
+
+    - name: Add prometheus-community Helm repo
+      ansible.builtin.command: helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+      environment: { KUBECONFIG: "{{ kubeconfig }}" }
+      register: _repo
+      changed_when: "'has been added' in _repo.stdout"
+      failed_when: _repo.rc != 0 and 'already exists' not in _repo.stderr
+
+    - name: Check monitoring release
+      ansible.builtin.command: helm status monitoring -n monitoring
+      environment: { KUBECONFIG: "{{ kubeconfig }}" }
+      register: _mon
+      changed_when: false
+      failed_when: false
+
+    - name: Install kube-prometheus-stack (Prometheus + Grafana)
+      ansible.builtin.command: >
+        helm upgrade --install monitoring prometheus-community/kube-prometheus-stack
+        -n monitoring --create-namespace -f /opt/monitoring-values.yaml --wait --timeout 10m
+      environment: { KUBECONFIG: "{{ kubeconfig }}" }
+      when: _mon.rc != 0
+
+    - name: Copy Grafana dashboard ConfigMap
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../monitoring/grafana-dashboard-task-manager.yaml"
+        dest: /opt/grafana-dashboard-task-manager.yaml
+        mode: "0644"
+
+    - name: Provision Task Manager Grafana dashboard
+      ansible.builtin.command: kubectl apply -f /opt/grafana-dashboard-task-manager.yaml
+      environment: { KUBECONFIG: "{{ kubeconfig }}" }
+      register: _dash
+      changed_when: "'created' in _dash.stdout or 'configured' in _dash.stdout"
+
+    # ---------------------------------------------------------------- summary
+    - name: Collect installed versions
+      ansible.builtin.shell: |
+        echo "docker:  $(docker --version)"
+        echo "java:    $(java -version 2>&1 | head -1)"
+        echo "jenkins: $(jenkins --version 2>/dev/null || cat /usr/share/java/jenkins.war.version 2>/dev/null)"
+        echo "k3s:     $(k3s --version | head -1)"
+        echo "helm:    $(helm version --short)"
+        echo "trivy:   $(trivy --version | head -1)"
+        echo "chrome:  $(google-chrome --version)"
+        echo "sonar:   $(curl -s localhost:9000/api/server/version)"
+        echo "swap:    $(swapon --show=SIZE --noheadings)"
+      changed_when: false
+      register: _versions
+
+    - name: Show versions
+      ansible.builtin.debug:
+        var: _versions.stdout_lines
