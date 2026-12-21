@@ -33,7 +33,7 @@ DevSecOps workflow on AWS for the course **DevOps for Cloud Computing**
 cd backend && npm install && MONGO_URI=mongodb://localhost:27017/taskdb npm run dev
 # frontend (proxies /api to http://localhost:5000)
 cd frontend && npm install && npm run dev
-# backend API tests (CRUD suite runs when MONGO_URI is set)
+# backend API tests with node:test + Supertest (CRUD suite runs when MONGO_URI is set)
 cd backend && npm test
 ```
 

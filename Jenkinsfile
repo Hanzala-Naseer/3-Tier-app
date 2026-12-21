@@ -51,15 +51,17 @@ pipeline {
                 sh '''
                   NET="ci-net-$BUILD_NUMBER"; DB="ci-mongo-$BUILD_NUMBER"
                   docker network create "$NET"
-                  docker run -d --name "$DB" --network "$NET" mongo:7.0 --wiredTigerCacheSizeGB 0.25
+                  docker run -d --name "$DB" --network "$NET" mongo:8.0 --wiredTigerCacheSizeGB 0.25
                   for i in $(seq 1 30); do
                     docker exec "$DB" mongosh --quiet --eval 'db.runCommand({ping:1}).ok' 2>/dev/null | grep -q 1 && break
                     sleep 2
                   done
-                  # Backend: Jest + Supertest API tests (validation + CRUD against a real ephemeral MongoDB)
+                  # Backend: node:test + Supertest API tests (validation + CRUD against a real ephemeral MongoDB)
                   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp --network "$NET" \
                     -e NODE_ENV=test -e MONGO_URI="mongodb://$DB:27017/taskdb_test" \
                     -v "$WORKSPACE:$WORKSPACE" -w "$WORKSPACE/backend" $NODE_ALPINE npm test
+                  # node:test writes lcov paths relative to backend/; make them absolute for SonarQube
+                  sed -i "s#^SF:#SF:$WORKSPACE/backend/#" backend/coverage/lcov.info
                   # Frontend: static analysis + production build
                   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$WORKSPACE:$WORKSPACE" -w "$WORKSPACE/frontend" $NODE_SLIM \
                     sh -c 'npm run lint && npm run build'
