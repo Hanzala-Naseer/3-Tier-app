@@ -1,0 +1,45 @@
+# Dependencies & build output
+node_modules/
+dist/
+build/
+coverage/
+reports/
+*.log
+
+# Environment files (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Terraform state, plans and variables
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfplan
+terraform/tfplan
+terraform/terraform.tfvars
+terraform/.terraform.lock.hcl.bak
+
+# Ansible generated inventory (contains host IP) & retry files
+ansible/inventory.ini
+*.retry
+
+# Keys and credentials
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+kubeconfig*
+*.kubeconfig
+
+# Python / Selenium artifacts
+__pycache__/
+.pytest_cache/
+.venv/
+selenium-tests/screenshots/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
