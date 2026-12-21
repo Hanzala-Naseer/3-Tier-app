@@ -12,7 +12,8 @@ ENV NODE_ENV=production \
     PORT=5000
 WORKDIR /app
 # npm/npx are not needed at runtime: removing them shrinks the image and its attack surface
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /opt/yarn* /usr/local/bin/yarn*
+# Pull patched OS packages (e.g. busybox fixes) on top of the base image
+RUN apk upgrade --no-cache && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /opt/yarn* /usr/local/bin/yarn*
 COPY --from=deps --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./
 COPY --chown=node:node src ./src

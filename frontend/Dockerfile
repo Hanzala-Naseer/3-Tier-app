@@ -12,6 +12,9 @@ RUN npm run build
 FROM nginxinc/nginx-unprivileged:stable-alpine
 LABEL org.opencontainers.image.source="https://github.com/Hanzala-Naseer/3-Tier-app" \
       org.opencontainers.image.description="Task Manager frontend (React + Vite static build)"
+# Pull patched OS packages on top of the base image (needs root briefly), then drop back to uid 101
+USER root
+RUN apk upgrade --no-cache
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 # nginx-unprivileged already runs as uid 101; declared explicitly so it is enforced and visible to scanners
