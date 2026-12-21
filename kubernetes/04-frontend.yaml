@@ -20,7 +20,8 @@ spec:
         - name: ghcr-pull
       securityContext:
         runAsNonRoot: true
-        runAsUser: 101
+        runAsUser: 100
+        runAsGroup: 101
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: frontend
