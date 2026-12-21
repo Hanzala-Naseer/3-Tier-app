@@ -14,5 +14,7 @@ LABEL org.opencontainers.image.source="https://github.com/Hanzala-Naseer/3-Tier-
       org.opencontainers.image.description="Task Manager frontend (React + Vite static build)"
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
+# nginx-unprivileged already runs as uid 101; declared explicitly so it is enforced and visible to scanners
+USER 101
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1:8080/nginx-health || exit 1

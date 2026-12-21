@@ -1,0 +1,7 @@
+# Accepted risks for Trivy (reviewed and documented, not silenced blindly)
+
+# AWS-0104 (CRITICAL): Security group allows unrestricted egress.
+# The single EC2 server must reach Ubuntu apt mirrors, Docker Hub, GHCR, GitHub, Helm chart repos and the
+# Trivy DB over the internet. Restricting egress would need a NAT/proxy or endpoint allow-list, which is out of
+# scope for the approved free-tier budget. Inbound traffic remains restricted (SSH: admin /32 only, HTTP: app only).
+AWS-0104
