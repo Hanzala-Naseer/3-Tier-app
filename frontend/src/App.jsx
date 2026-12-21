@@ -31,7 +31,7 @@ export default function App() {
   }, [filter]);
 
   useEffect(() => {
-    refresh();
+    void refresh();
   }, [refresh]);
 
   const flash = (msg) => {

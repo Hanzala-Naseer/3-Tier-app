@@ -16,10 +16,10 @@ async function start() {
       await connectDB(config.mongoUri);
     } catch (err) {
       logger.error('MongoDB connection failed, retrying in 5s', { error: err.message });
-      setTimeout(connectWithRetry, 5000);
+      setTimeout(() => void connectWithRetry(), 5000);
     }
   };
-  connectWithRetry();
+  void connectWithRetry();
 
   const shutdown = (signal) => {
     logger.info('Shutting down', { signal });
@@ -29,4 +29,7 @@ async function start() {
   process.on('SIGINT', shutdown);
 }
 
-start();
+start().catch((err) => {
+  logger.error('Fatal startup error', { error: err.message });
+  process.exit(1);
+});
