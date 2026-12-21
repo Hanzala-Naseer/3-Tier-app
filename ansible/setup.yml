@@ -52,6 +52,12 @@
         - { name: fs.file-max, value: "131072" }
         - { name: vm.swappiness, value: "10" }
 
+    - name: Base config directory (traversable; secrets inside stay restricted)
+      ansible.builtin.file:
+        path: /etc/devsecops
+        state: directory
+        mode: "0755"
+
     - name: Secrets directory (root:root 0750)
       ansible.builtin.file:
         path: "{{ secrets_dir }}"
@@ -146,6 +152,12 @@
         owner: ubuntu
         group: ubuntu
         mode: "0600"
+
+    - name: KUBECONFIG for ubuntu (top of .bashrc so non-interactive SSH commands get it too)
+      ansible.builtin.lineinfile:
+        path: /home/ubuntu/.bashrc
+        line: "export KUBECONFIG=$HOME/.kube/config"
+        insertbefore: BOF
 
     - name: Install Helm
       ansible.builtin.shell: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
@@ -268,6 +280,19 @@
       register: _hooks
       no_log: true
 
+    - name: Allow only the Docker host gateway (Jenkins) as a private webhook target (validation stays enabled)
+      ansible.builtin.uri:
+        url: http://localhost:9000/api/settings/set
+        method: POST
+        user: admin
+        password: "{{ _sonar_admin_pw.content | b64decode | trim }}"
+        force_basic_auth: true
+        body_format: form-urlencoded
+        body: { key: sonar.validateWebhooks.allowedAddresses, values: "172.17.0.1" }
+        status_code: [204]
+      changed_when: false
+      no_log: true
+
     - name: Create SonarQube -> Jenkins quality-gate webhook
       ansible.builtin.uri:
         url: http://localhost:9000/api/webhooks/create
@@ -276,7 +301,7 @@
         password: "{{ _sonar_admin_pw.content | b64decode | trim }}"
         force_basic_auth: true
         body_format: form-urlencoded
-        body: { name: jenkins, url: "http://host.docker.internal:8080/sonarqube-webhook/" }
+        body: { name: jenkins, url: "http://172.17.0.1:8080/sonarqube-webhook/" }
       when: _hooks.json.webhooks | selectattr('name', 'equalto', 'jenkins') | list | length == 0
       no_log: true
 
@@ -301,7 +326,17 @@
         body: { name: "DevSecOps Gate" }
         status_code: [200]
       when: _gates.json.qualitygates | selectattr('name', 'equalto', 'DevSecOps Gate') | list | length == 0
-      register: _gate_created
+      changed_when: true
+      no_log: true
+
+    - name: Read current conditions of "DevSecOps Gate"
+      ansible.builtin.uri:
+        url: "http://localhost:9000/api/qualitygates/show?name=DevSecOps%20Gate"
+        user: admin
+        password: "{{ _sonar_admin_pw.content | b64decode | trim }}"
+        force_basic_auth: true
+        return_content: true
+      register: _gate_show
       no_log: true
 
     - name: Add quality gate conditions (security A, reliability A, coverage >= 70%, duplication <= 5%, new vulnerabilities = 0)
@@ -319,7 +354,8 @@
         - { metric: coverage, op: LT, error: "70" }
         - { metric: duplicated_lines_density, op: GT, error: "5" }
         - { metric: new_vulnerabilities, op: GT, error: "0" }
-      when: _gate_created is changed
+      when: item.metric not in (_gate_show.json.conditions | map(attribute='metric') | list)
+      changed_when: true
       no_log: true
 
     - name: Make "DevSecOps Gate" the default quality gate
@@ -448,6 +484,12 @@
         recurse: true
       when: _plugins.changed
 
+    - name: Jenkins systemd drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/jenkins.service.d
+        state: directory
+        mode: "0755"
+
     - name: Jenkins systemd override (heap limit, JCasC, no setup wizard)
       ansible.builtin.copy:
         dest: /etc/systemd/system/jenkins.service.d/override.conf
@@ -456,6 +498,7 @@
           [Service]
           Environment="JAVA_OPTS=-Djava.awt.headless=true -Xmx{{ jenkins_heap }} -Djenkins.install.runSetupWizard=false"
           Environment="CASC_JENKINS_CONFIG=/var/lib/jenkins/casc/jenkins.yaml"
+          Environment="KUBECONFIG=/var/lib/jenkins/.kube/config"
       register: _override
 
     - name: Restart Jenkins when configuration changed

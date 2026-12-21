@@ -1,0 +1,7 @@
+{
+  "BudgetName": "devsecops-project-30usd",
+  "BudgetLimit": { "Amount": "30", "Unit": "USD" },
+  "TimeUnit": "MONTHLY",
+  "BudgetType": "COST",
+  "CostTypes": { "IncludeCredit": false, "IncludeRefund": false, "IncludeTax": true, "IncludeSubscription": true, "UseBlended": false }
+}
